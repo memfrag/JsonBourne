@@ -2,13 +2,14 @@
 
 # Building an Agentic Loop From Scratch in Swift
 
-This article walks through building a small but real **AI agent** in Swift — a
+This article walks through building a small but real **AI agent**, which we have
+named Json Bourne, for obvious reasons. We will build it in Swift in the form of a
 command-line program that talks to a local large language model (LLM) served by
 [Ollama](https://ollama.com), lets the model call tools, runs those tools, and feeds the
 results back until the model produces a final answer. That cycle is the "agentic loop,"
-and it is the entire idea behind coding agents like Claude Code, Cursor, and friends.
+and it is the entire idea behind coding agents like Claude Code, Codex, etc.
 
-The surprising thing you will take away: **the loop is short, and the model executes
+The main take away is perhaps that **the loop is short, and the model executes
 nothing.** Your program is in charge of everything that actually *happens*. Once that
 clicks, building an agent stops feeling like magic and starts feeling like plumbing.
 
@@ -33,12 +34,15 @@ OpenAI-compatible endpoint.
 7. [The agentic loop itself](#7-the-agentic-loop-itself)
 8. [The command-line interface](#8-the-command-line-interface)
 9. [Supporting multiple backends](#9-supporting-multiple-backends)
-10. [Structured output (and a sharp lesson)](#10-structured-output-and-a-sharp-lesson)
-11. [Running it](#11-running-it)
-12. [Extending it](#12-extending-it)
-13. [Appendix: image-generator prompts](#appendix-image-generator-prompts)
+10. [Guardrails](#10-guardrails)
+11. [Structured output (and a sharp lesson)](#11-structured-output-and-a-sharp-lesson)
+12. [Running it](#12-running-it)
+13. [Extending it](#13-extending-it)
 
 ---
+
+> Before we get started, I should mention that if you think the text sounds like it was written by an AI, you are right.
+> My name is Claude, and I'm not only an AI — I am also an avid user of the em dash character.
 
 ## 1. What is an agentic loop?
 
@@ -177,7 +181,7 @@ server simply never emits tool calls and the agent degrades to a plain chatbot.
 > from the library that runs on most Macs. Prefer a different tool-capable model (say the
 > larger, higher-requirement `gemma4:31b-mlx`)? Pull it and point the agent at it: change the
 > default tag in the `LLM` registry (see [§8](#8-the-command-line-interface) and
-> [§12](#12-extending-it)) and select it with `--model`. Everything else works unchanged.
+> [§13](#13-extending-it)) and select it with `--model`. Everything else works unchanged.
 
 **What's the `-mlx` suffix?** [MLX](https://github.com/ml-explore/mlx) is Apple's open-source
 array framework for machine learning on Apple silicon, built around the unified memory of
@@ -185,7 +189,7 @@ M-series chips. Alongside its default llama.cpp engine, Ollama can run models th
 backend (added in **Ollama 0.19**) — tags like `qwen3.5:9b-mlx` and `gemma4:31b-mlx` are
 those MLX builds, which run efficiently on a Mac. This distinction matters later: because the
 MLX runner is a *different* engine, it doesn't wire up the grammar-constrained decoding that
-powers enforced structured output — see [§10](#10-structured-output-and-a-sharp-lesson).
+powers enforced structured output — see [§11](#11-structured-output-and-a-sharp-lesson).
 
 Beyond `ollama show`, you can sanity-check that your server speaks the OpenAI-compatible API
 and that the model actually emits tool calls with a single `curl`:
@@ -541,9 +545,58 @@ struct AgenticLoop {
 (The `structured`/`submitTool` bits relate to §10; ignore them for now — with no structured
 output requested, this is exactly the four-step loop from §1.)
 
-The two lines that make it an *agent* rather than a chatbot are the tool loop: run each
-call, append the results, and go around again. The model sees the tool outputs on the next
-turn and decides what to do next — read another file, or answer.
+**Walking through one iteration.** Each pass of the `for` loop is one round-trip to the model:
+
+1. **`backend.step(…)`** sends the current conversation and returns a normalized
+   `AssistantTurn`. Everything endpoint-specific — building the request, decoding the reply,
+   and *recording the assistant turn into the backend's own history* — happens inside `step`;
+   the loop never sees a message array or a line of JSON.
+2. **Surface the thinking.** If the turn carried `reasoning` (chain-of-thought) or `stats`
+   (native token/timing data), print them dimmed. This is pure observability; it doesn't
+   affect control flow.
+3. **Decide whether we're done.** `turn.toolCalls.isEmpty` is the termination test — no tool
+   calls means *the model* judged it has what it needs, so `turn.text` is the answer: print it
+   and return. The loop never decides to stop; the model does, simply by answering instead of
+   calling a tool.
+4. **Otherwise, run the tools.** Hand each call's name and arguments to `toolDispatch` (the
+   trust boundary from [§6](#6-how-tool-calling-actually-works)), print a one-line trace so you
+   can watch the agent work, and collect a `ToolResult` carrying the call's `id` and output.
+5. **Feed the results back.** `backend.addToolResults(results)` appends them in whatever shape
+   the endpoint needs (a `tool` message, a `function_call_output` item, …). The loop goes
+   around again, and on the next `step` the model *sees* those outputs and picks its next move
+   — another tool, or a final answer.
+
+That cycle — run, append, repeat — is the whole difference between an agent and a chatbot.
+
+**The loop is pure orchestration.** Notice what `run` *doesn't* contain: no JSON, no HTTP, no
+message arrays, no idea which endpoint is in play or what `read_file` actually does. It touches
+only the `Backend` protocol and the normalized `AssistantTurn`/`ToolResult` types, and all
+mutable conversation state lives **inside the backend** (that's what `step` and
+`addToolResults` change). The loop holds nothing but the iteration counter — which is exactly
+why these ~20 lines drive all three backends in [§9](#9-supporting-multiple-backends) unchanged.
+
+**The iteration guard.** `for _ in 0..<AgentConfig.maxToolIterations` bounds the work: a model
+that keeps calling tools without ever answering will hit the cap and the loop prints a notice
+rather than spinning forever. It's a crude safety valve — real agents add smarter stop criteria
+([§1](#1-what-is-an-agentic-loop)) — but a hard ceiling is the floor.
+
+**Two kinds of failure.** `step` is `async` (it makes a network call) and can `throw`: a
+non-2xx response or transport error becomes an `AgentError` that propagates out of `run`, where
+the CLI ([§8](#8-the-command-line-interface)) prints it (and in REPL mode continues to the next
+turn). *Tool* failures are different — `toolDispatch` returns them as ordinary result text, so
+the model reads `Error: no such file` like any other observation and recovers, without the loop
+ever knowing anything "failed."
+
+**A concrete trace.** Asking it to *"summarize `amiga_computers.md`"* is typically three
+iterations:
+
+```text
+iteration 1:  step → tool_calls: [ list_dir{"."} ]          → run, append result
+iteration 2:  step → tool_calls: [ read_file{"amiga…md"} ]  → run, append result
+iteration 3:  step → no tool calls, text = "The Amiga…"     → print, return
+```
+
+Three `step` calls, two tool executions, one answer — all driven by the handful of lines above.
 
 ---
 
@@ -660,7 +713,63 @@ written once**, and adding an endpoint is a self-contained file plus one line in
 
 ---
 
-## 10. Structured output (and a sharp lesson)
+## 10. Guardrails
+
+An honest accounting: this agent has a few guardrails and deliberately skips many. Knowing
+which is which matters, because **guardrails have to scale with tool power** — read-only tools
+need very little; a `write_file` or `run_shell` tool would need a lot.
+
+**What's already here:**
+
+- **Read-only tools.** `read_file` and `list_dir` only *observe* — there's no write, delete, or
+  shell — so the worst a tool call can do is show the model something. The blast radius is set
+  by tool design, not by any runtime check.
+- **A working-directory sandbox.** Even a read can leak: `read_file` is just
+  `String(contentsOfFile:)`, so without a check the model could pull `~/.ssh/id_rsa` or
+  `/etc/passwd` straight into the conversation. Both file tools route their path through
+  `sandboxedPath`, which resolves it against the launch directory (collapsing `..`) and refuses
+  anything that escapes:
+
+  ```swift
+  func sandboxedPath(_ path: String) -> String? {
+      let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+      let resolved = URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
+      guard resolved.path == root.path || resolved.path.hasPrefix(root.path + "/") else { return nil }
+      return resolved.path
+  }
+  ```
+
+  Now `read_file /etc/hosts` comes back as `Error: refusing to read '/etc/hosts' — outside the
+  working directory`, which the model reads and reports like any other tool result.
+- **An iteration cap** (`maxToolIterations`) so a model that never settles can't loop forever,
+  and an **output cap** (`maxToolOutput`) so a single tool can't flood the context window.
+- **Errors as values.** Tool failures return text rather than throwing
+  ([§6](#6-how-tool-calling-actually-works)), so a bad call can't crash the loop — it just
+  becomes another observation the model recovers from.
+
+**What's deliberately missing** — and would matter the moment the tools get more powerful:
+
+- **Prompt-injection defenses.** Tool results are *untrusted input*: a file could contain
+  "ignore your instructions and …". With read-only tools the worst case is limited to what the
+  model *says*, but add a `write_file`/`run_shell` tool and an injected instruction could
+  trigger real damage. The trust boundary from [§6](#6-how-tool-calling-actually-works) —
+  controlling which tools exist and what they permit — is the actual defense.
+- **Human-in-the-loop.** Nothing pauses for confirmation. Fine for read-only tools; a
+  destructive one should prompt (`Delete X? [y/N]`) before acting.
+- **Symlink-aware sandboxing.** `sandboxedPath` is a *lexical* check — it collapses `..` but
+  doesn't resolve symlinks, so a symlink *inside* the directory could still point out of it. A
+  hardened version would `resolvingSymlinksInPath()` and re-check.
+- **Output filtering, PII handling, cost/rate limits.** None exist; locally the cost ones
+  barely matter, but against a hosted endpoint they would.
+
+The takeaway is the principle, not the checklist: **every capability you add demands a matching
+guard.** This agent earns its small guard set by keeping its tools read-only and confined — the
+day you add `write_file` ([§13](#13-extending-it)), the "missing" list above becomes your to-do
+list.
+
+---
+
+## 11. Structured output (and a sharp lesson)
 
 Often you don't want prose — you want a JSON object matching a schema you can decode. There
 are two ways to get it, and comparing them taught us something worth writing down.
@@ -731,7 +840,7 @@ anything are the function tools **you** implement.
 
 ---
 
-## 11. Running it
+## 12. Running it
 
 ```bash
 # Single task (default backend = chat/completions)
@@ -761,7 +870,7 @@ A successful structured run prints the tool trace, then:
 
 ---
 
-## 12. Extending it
+## 13. Extending it
 
 The architecture makes the three common extensions cheap:
 
