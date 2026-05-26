@@ -853,6 +853,7 @@ swift run JSONBourne
 swift run JSONBourne --backend native --model qwen3.5:27b-mlx "What files are here?"
 
 # Structured output, the reliable way, validated against a schema file
+# NOTE: Currently, requires a non-MLX model, due to ollama restrictions
 swift run JSONBourne --structured tool --schema facts.json \
   "From amiga_computers.md, extract the product, company, and year."
 ```
@@ -867,6 +868,10 @@ A successful structured run prints the tool trace, then:
 }
 ✓ valid against schema
 ```
+
+Here's an example using the interactive REPL.
+
+![Figure 4 — Interactive REPL](images/repl-example.png)
 
 ---
 
