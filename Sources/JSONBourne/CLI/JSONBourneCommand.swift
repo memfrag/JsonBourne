@@ -22,8 +22,8 @@ struct JSONBourneCommand: AsyncParsableCommand {
     var backend: String = ProcessInfo.processInfo.environment["AGENT_BACKEND"] ?? "chat"
 
     /// Which model to target; the selected ``LLM``'s ``LLM/tag`` is sent in requests.
-    @Option(name: .shortAndLong, help: "Model to use (Ollama tag, e.g. gemma4:31b-mlx).")
-    var model: LLM = LLM.Gemma4._31b_mlx
+    @Option(name: .shortAndLong, help: "Model to use (Ollama tag, e.g. qwen3.5:9b-mlx).")
+    var model: LLM = LLM.Qwen3_5._9b_mlx
 
     /// Structured-output mode: `off` (default), `tool`, or `format`. See ``StructuredMode``.
     @Option(help: "Structured output: off, tool, or format.")

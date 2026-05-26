@@ -20,6 +20,12 @@ struct LLM {
         static let _31b_mlx = LLM(tag: "gemma4:31b-mlx")
     }
 
+    /// Variants of the `qwen3.5` family.
+    struct Qwen3_5 {
+        static let _27b_mlx = LLM(tag: "qwen3.5:27b-mlx")
+        static let _9b_mlx = LLM(tag: "qwen3.5:9b-mlx")
+    }
+
     /// Every known model, used for command-line parsing/validation and `--help`.
-    static let all: [LLM] = [Gemma4._31b_mlx]
+    static let all: [LLM] = [Gemma4._31b_mlx, Qwen3_5._27b_mlx, Qwen3_5._9b_mlx]
 }
