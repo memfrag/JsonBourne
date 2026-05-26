@@ -33,3 +33,6 @@ build/
 
 timeline.xctimeline
 playground.xcworkspace
+
+### Claude ###
+.claude/settings.local.json

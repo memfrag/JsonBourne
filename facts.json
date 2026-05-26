@@ -1,0 +1,1 @@
+{"type":"object","properties":{"product":{"type":"string"},"company":{"type":"string"},"year":{"type":"integer"}},"required":["product","company","year"],"additionalProperties":false}
